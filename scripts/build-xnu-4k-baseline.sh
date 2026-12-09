@@ -75,6 +75,7 @@ if [ "$(uname -s)" = Linux ]; then
   python3 scripts/linux/prepare-xnu.py source
   export PLATFORM=iPhoneOS HOST_CC="$CLT_PREFIX/bin/xnu-host-cc" MIGCOM="$CLT_PREFIX/libexec/migcom"
   XNU_HOST_MAKE_ARGS=(TIGHTBEAMC=tightbeamc-not-supported BUILD_DSYM=0
+    PLUTIL="$ROOT/scripts/linux/plutil"
     MEMORY_SIZE="$(( $(getconf _PHYS_PAGES) * $(getconf PAGE_SIZE) ))"
     SYSCTL_HW_PHYSICALCPU="$(nproc)" SYSCTL_HW_LOGICALCPU="$(nproc)"
     LD_KERNEL_LIBS="$ROOT/.cache/fakeroot/usr/local/lib/kernel/libcc_kext.a")
@@ -834,6 +835,18 @@ if not stamp.exists() or stamp.read_text() != identity:
     directory.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
 PY
+# elish diagnostics: route the owner root/exec checkpoints to the CDC transport.
+ELISH_OWNER_TRACE=${XNU_ELISH_OWNER_TRACE:-0}
+if [ "$ELISH_OWNER_TRACE" = 1 ]; then
+  EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_ELISH_OWNER_TRACE=1"
+fi
+ELISH_TRACE_STAMP=$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/.elish-owner-trace
+if [ "$(cat "$ELISH_TRACE_STAMP" 2>/dev/null || echo 0)" != "$ELISH_OWNER_TRACE" ]; then
+  # make does not track a changed CFLAGS_EXTRA, so drop the two traced objects.
+  rm -f "$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o" \
+        "$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_exec.o"
+  printf '%s\n' "$ELISH_OWNER_TRACE" > "$ELISH_TRACE_STAMP"
+fi
 EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_BOOT_PROGRESS=$BOOT_PROGRESS"
 make -C .cache/xnu-work "${XNU_BUILD_TARGET:-build}" SDKROOT="${XNU_SDKROOT:-iphoneos}" ARCH_CONFIGS=ARM64 \
   MACHINE_CONFIGS=BCM2837 KERNEL_CONFIGS=DEVELOPMENT \

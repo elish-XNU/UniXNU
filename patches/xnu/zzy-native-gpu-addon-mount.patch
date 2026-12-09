@@ -2,7 +2,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index a5ff474..4704203 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7193,6 +7193,323 @@ uint64_t native_owner_data_seed_base, native_owner_data_seed_size;
+@@ -7193,6 +7193,327 @@ uint64_t native_owner_data_seed_base, native_owner_data_seed_size;
  uint8_t native_owner_data_seed_sha256[32];
  char native_owner_data_device_path[64];
  
@@ -186,7 +186,7 @@ index a5ff474..4704203 100644
 +{
 +	char parent[192];
 +	strlcpy(parent, path, sizeof(parent));
-+	for (size_t i = sizeof("/private/var/ngpu") - 1; parent[i]; ++i) {
++	for (size_t i = sizeof("/private/var") - 1; parent[i]; ++i) {
 +		if (parent[i] != '/') {
 +			continue;
 +		}
@@ -271,7 +271,11 @@ index a5ff474..4704203 100644
 +		at += 24;
 +		const char *name = (const char *)(addon + at);
 +		at += (name_bytes + 7) & ~7ULL;
-+		snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
++		if (!strncmp(name, "data/", 5)) {
++			snprintf(path, sizeof(path), "/private/var/%s", name + 5);
++		} else {
++			snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
++		}
 +		uint8_t *data = kalloc_data(size ? size : 1, Z_WAITOK);
 +		int error = data ? native_gpu_addon_inflate(addon + at, packed, data, size) : ENOMEM;
 +		if (!error) {

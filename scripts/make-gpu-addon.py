@@ -53,6 +53,13 @@ def main():
         del args[at:at + 2]
         if not wallpaper.is_dir():
             sys.exit('--wallpaper takes a directory')
+    data_dir = None
+    if '--data' in args:
+        at = args.index('--data')
+        data_dir = Path(args[at + 1])
+        del args[at:at + 2]
+        if not data_dir.is_dir():
+            sys.exit('--data takes a directory')
     prime_list = None
     if '--prime-list' in args:
         at = args.index('--prime-list')
@@ -121,6 +128,9 @@ def main():
     for plist in sorted(PLUGIN.glob('*.plist')) if not no_daemon else []:
         if not plist.name.endswith('-entitlements.plist'):   # build input, not a launchd job
             files.append(('daemons/' + plist.name, 0o644, plist.read_bytes()))
+    if data_dir:   # files written into the Data volume itself (paths below /private/var)
+        for path in sorted(p for p in data_dir.rglob('*') if p.is_file()):
+            files.append(('data/' + path.relative_to(data_dir).as_posix(), 0o666, path.read_bytes()))
     if wallpaper:
         for path in sorted(p for p in wallpaper.rglob('*') if p.is_file()):
             files.append(('wallpaper/' + path.relative_to(wallpaper).as_posix(), 0o644, path.read_bytes()))

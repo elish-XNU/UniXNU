@@ -33,7 +33,20 @@ struct ctx {
   u32 rb, w, h, x, y;
   u8  *log;   /* kernel buffer that also receives the formatted message (PANIC_TEXT), 0 = none */
   u32 logn;
+  volatile u8 *ramoops;   /* mapped Android ramoops console zone, 0 = none */
+  u32 rstart, rsize;
 };
+
+#ifndef ML_STATIC_PTOVIRT
+#define ML_STATIC_PTOVIRT 0UL
+#endif
+#ifndef PANIC_RESET_SECS
+#define PANIC_RESET_SECS 0
+#endif
+#define RAMOOPS_BASE 0xB0000000UL
+#define RAMOOPS_SIZE 0x200000UL
+#define RAMOOPS_SIG  0x43474244u   /* "DBGC" */
+#define RAMOOPS_DATA (RAMOOPS_SIZE - 12)
 
 #ifndef PANIC_TEXT
 #define PANIC_TEXT 0UL
@@ -47,6 +60,17 @@ __attribute__((noreturn)) static void park (void)
   }
 }
 
+/* A warm reset keeps DRAM but loses caches, so clean the ramoops lines to the
+ * point of coherency before resetting. */
+static void flush_to_ram (volatile u8 *p, u32 n)
+{
+  u64 at = (u64)p & ~63UL, end = (u64)p + n;
+  for (; at < end; at += 64) {
+    __asm__ volatile ("dc civac, %0" :: "r" (at) : "memory");
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
 static void put (struct ctx *g, u8 c)
 {
   const u32 cell = 6 * SCALE, line = 14 * SCALE;
@@ -55,6 +79,18 @@ static void put (struct ctx *g, u8 c)
   if (g->log && g->logn < PANIC_TEXT_BYTES - 1 && c >= 9 && c <= 126) {
     g->log[g->logn++] = (c < 32) ? ' ' : c;
     g->log[g->logn] = 0;
+  }
+
+  /* Also leave the text in the Android ramoops console zone, which survives a
+   * warm reset and which the stock kernel exposes as console-ramoops-0. */
+  if (g->ramoops) {
+    g->ramoops[12 + g->rstart] = c;
+    g->rstart = (g->rstart + 1 == RAMOOPS_DATA) ? 0 : g->rstart + 1;
+    if (g->rsize < RAMOOPS_DATA) {
+      g->rsize++;
+    }
+    *(volatile u32 *)(g->ramoops + 4) = g->rstart;
+    *(volatile u32 *)(g->ramoops + 8) = g->rsize;
   }
 
   if (c == '\n') {
@@ -240,6 +276,27 @@ __attribute__((noreturn, used, section(".text.b_main"))) void panic_screen_main 
   g.y = g.h / 8;
   g.log = 0;
   g.logn = 0;
+  g.ramoops = 0;
+  g.rstart = 0;
+  g.rsize = 0;
+  if (ML_STATIC_PTOVIRT) {
+    typedef u64 (*ptovirt_fn) (u64);
+    volatile u8 *p = (volatile u8 *)((ptovirt_fn)ML_STATIC_PTOVIRT) (RAMOOPS_BASE);
+    if (p) {
+      u32 start = *(volatile u32 *)(p + 4), size = *(volatile u32 *)(p + 8);
+      if (*(volatile u32 *)p != RAMOOPS_SIG || start >= RAMOOPS_DATA || size > RAMOOPS_DATA) {
+        *(volatile u32 *)p = RAMOOPS_SIG;
+        *(volatile u32 *)(p + 4) = 0;
+        *(volatile u32 *)(p + 8) = 0;
+        start = 0;
+        size = 0;
+      }
+      g.ramoops = p;
+      g.rstart = start;
+      g.rsize = size;
+      text (&g, "\nXNU: ");
+    }
+  }
   for (row = g.y; row < g.h; row++) {
     for (col = 0; col < g.w; col++) {
       *(volatile u32 *)(g.base + (u64)row * g.rb + (u64)col * 4) = 0;
@@ -278,7 +335,26 @@ __attribute__((noreturn, used, section(".text.b_main"))) void panic_screen_main 
   /* The raw argument slots are not dumped: the formatted message above already carries them (room for the PANIC_TEXT copy). */
   mark[0] = 0xC0FFEE11u;
   mark[1] = 0x5CEEDA7Au;
+  if (g.ramoops) {
+    flush_to_ram (g.ramoops, RAMOOPS_SIZE);
+  }
   __asm__ volatile ("dsb sy");
+#if PANIC_RESET_SECS > 0
+  {
+    u64 freq, start, now;
+    __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (freq));
+    __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (start));
+    do {
+      __asm__ volatile ("wfe");
+      __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (now));
+    } while (now - start < freq * (u64)PANIC_RESET_SECS);
+    /* PSCI SYSTEM_RESET: the firmware prepared the PON for warm resets, so the
+     * ramoops text above survives into fastboot and the stock-kernel reader. */
+    __asm__ volatile ("movz w0, #0x0009\n\tmovk w0, #0x8400, lsl #16\n\t"
+                      "mov x1, xzr\n\tmov x2, xzr\n\tmov x3, xzr\n\tsmc #0"
+                      ::: "x0", "x1", "x2", "x3", "memory");
+  }
+#endif
   park ();
 }
 

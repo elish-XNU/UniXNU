@@ -1,0 +1,53 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7643,6 +7643,9 @@ native_ls_store_drop(proc_t p, user_addr_t scratch)
+ 	(void)native_gpu_addon_write(marker, (const uint8_t *)"1\n", 2, 0644, ctx);
+ 	native_ls_store_status = removed;
+ }
++/* Read by the Wi-Fi driver's USB diagnostics. */
++volatile int native_gpu_addon5_stage = 0;
++volatile int native_gpu_addon5_status = -1;
+ static void
+ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+ {
+@@ -7670,6 +7673,40 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);
++	/* The radio files are seeded offline so launchd never reads a cache freshly written by the addon installer. */
++	uint32_t radio_cache = 0;
++	if (PE_parse_boot_argn("elish-radio-cache", &radio_cache, sizeof(radio_cache)) && radio_cache == 1) {
++		static const char source[] = "/private/var/ngpu/wifi-xpc";
++		static const char point[] = "/System/Library/xpc";
++		static const char cache_path[] = "/System/Library/xpc/launchd.plist";
++		static const char sig_path[] = "/System/Library/xpc/launchd.plist.sig";
++		vfs_context_t ctx = vfs_context_current();
++		vnode_t cache = NULLVP, signature = NULLVP;
++		int status = vnode_lookup("/private/var/ngpu/wifi-xpc/launchd.plist", VNODE_LOOKUP_NOFOLLOW, &cache, ctx);
++		if (!status) status = vnode_lookup("/private/var/ngpu/wifi-xpc/launchd.plist.sig", VNODE_LOOKUP_NOFOLLOW, &signature, ctx);
++		if (!status && (!vnode_isreg(cache) || !vnode_isreg(signature))) status = EINVAL;
++		if (cache) vnode_put(cache);
++		if (signature) vnode_put(signature);
++		native_gpu_addon5_stage = -1;
++		native_gpu_addon5_status = status;
++		if (!status) {
++			native_gpu_addon_mount(p, scratch, 0xa00, source, sizeof(source), point, sizeof(point),
++			    "/System/Library/xpc/extensions.plist", cache_path, &native_gpu_addon5_stage, &native_gpu_addon5_status);
++			if (!native_gpu_addon5_status) {
++				vnode_t dir = NULLVP;
++				cache = signature = NULLVP;
++				status = vnode_lookup(point, 0, &dir, ctx);
++				if (!status) status = vnode_lookup(cache_path, VNODE_LOOKUP_NOFOLLOW, &cache, ctx);
++				if (!status) status = vnode_lookup(sig_path, VNODE_LOOKUP_NOFOLLOW, &signature, ctx);
++				if (!status && (!vnode_isreg(cache) || !vnode_isreg(signature) ||
++				    vnode_mount(cache) != vnode_mount(dir) || vnode_mount(signature) != vnode_mount(dir))) status = EINVAL;
++				if (signature) vnode_put(signature);
++				if (cache) vnode_put(cache);
++				if (dir) vnode_put(dir);
++				native_gpu_addon5_status = status;
++			}
++		}
++	}
+ }
+ 
+ /* The deletable system apps (Weather, Notes, Calendar, ...) ship in the OS volume's /private/var/staged_system_apps. A restore copies

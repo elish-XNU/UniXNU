@@ -2,33 +2,19 @@
 """Compile the generic platform expert against the actual source-kernel ABI."""
 import argparse
 import json
-import tomllib
+import os
 from pathlib import Path
+import struct
 import subprocess
-import sys
-
-from kernel_target import ARCH, TRIPLE, check_object
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-catalog = {entry['id']: entry for entry in tomllib.loads((ROOT / 'components.toml').read_text())['component']
-           if entry['kind'] == 'driver' and any(name.endswith('.cpp') for name in entry.get('source_files', []))}
-aliases = {entry.get('legacy_name', identifier): identifier for identifier, entry in catalog.items()}
-auxiliary = ['NativeLegacyDisplay', 'NativeGOPPresenter', 'NativeOfflineGPU', 'NativeOfflineAccelerator', 'NativeIOGPUProviderProbe']
-parser.add_argument('component', choices=sorted(set(catalog) | set(aliases) | set(auxiliary)))
+parser.add_argument('component', choices=['ArmVirtPlatform', 'ArmDTPlatform', 'ArmCpu', 'NativeAES', 'NativeVirtioBlock', 'NativeRamBlock', 'NativeMobileDisplay', 'NativeVirtioConsole', 'NativeLegacyDisplay', 'NativeGOPPresenter', 'NativeOfflineGPU', 'NativeOfflineAccelerator', 'NativeIOGPUProviderProbe', 'NativeUfs', 'NativeHidInput', 'NativeKeyStoreEvents', 'NativeAdreno'])
 parser.add_argument('--negative-aes-kat', action='store_true', help='Isolated own-source wrong-answer refusal control; never changes original inputs')
 parser.add_argument('--verified-root', action='store_true', help='Authenticate all actual disk reads against an independently signed immutable policy')
 parser.add_argument('--verified-root-bundle', action='store_true', help='Select exactly one capacity-matching policy per device, then independently authenticate it')
 parser.add_argument('--negative-verified-block', action='store_true', help='Negative own-buffer control: corrupt only the completed DMA snapshot')
 args = parser.parse_args()
-identifier = aliases.get(args.component, args.component)
-if identifier == 'ShengUfs' and ARCH == 'arm64e':
-    if any((args.negative_aes_kat, args.verified_root, args.verified_root_bundle, args.negative_verified_block)):
-        parser.error('The source UFS runtime always uses the authenticated policy bundle of the OS profile')
-    raise SystemExit(subprocess.call([sys.executable, ROOT / 'scripts/build-sheng-source-storage.py', '--tree', ROOT]))
-metadata = catalog.get(identifier, {})
-runtime = metadata.get('legacy_name', identifier)
-args.component = runtime
 if args.verified_root_bundle and not args.verified_root:
     parser.error('A policy bundle requires verified block mode')
 if args.verified_root_bundle and args.negative_verified_block:
@@ -40,24 +26,22 @@ if args.negative_verified_block and not args.verified_root:
 component = args.component
 recipe = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 record = json.loads(recipe.read_text().strip().rstrip(','))
-directory = 'GopFramebuffer' if runtime in ('NativeLegacyDisplay', 'NativeGOPPresenter') else 'AdrenoMetal' if runtime in ('NativeOfflineGPU', 'NativeOfflineAccelerator', 'NativeIOGPUProviderProbe') else identifier
-filename = next((name for name in metadata.get('source_files', []) if name.endswith('.cpp')), runtime + '.cpp')
-source = ROOT / 'drivers' / directory / filename
-outputs = metadata.get('outputs', [])
-archive_output = next((path for path in outputs if path.endswith('.a')), None)
-aux_dirs = {'NativeLegacyDisplay':'native-legacy-display', 'NativeGOPPresenter':'native-gop-presenter',
-            'NativeOfflineGPU':'native-offline-gpu', 'NativeOfflineAccelerator':'native-offline-accelerator',
-            'NativeIOGPUProviderProbe':'native-original-provider'}
-out = ROOT / Path(archive_output or outputs[0]).parent if outputs else ROOT / 'build' / aux_dirs[runtime]
+device = Path(os.environ.get('UNIXNU_DEVICE', str(ROOT)))
+source = (device / 'drivers' / 'ShengUfs' / 'NativeUfs.cpp' if component == 'NativeUfs' else
+          ROOT / 'drivers' / ('NativeMobileDisplay' if component in ('NativeLegacyDisplay','NativeGOPPresenter') else 'NativeMetal' if component in ('NativeOfflineGPU','NativeOfflineAccelerator','NativeIOGPUProviderProbe') else component) / {'NativeAdreno':'NativeAdrenoService.cpp'}.get(component, component + '.cpp'))
+out = ROOT / 'build' / {'ArmVirtPlatform': 'armvirt-platform', 'ArmDTPlatform': 'armdt-platform', 'ArmCpu': 'armcpu', 'NativeAES': 'software-aes',
+                        'NativeVirtioBlock': 'native-virtio-block', 'NativeRamBlock': 'native-ram-block',
+                        'NativeMobileDisplay': 'native-mobile-display', 'NativeVirtioConsole': 'native-virtio-console',
+        'NativeLegacyDisplay': 'native-legacy-display', 'NativeGOPPresenter': 'native-gop-presenter', 'NativeOfflineGPU':'native-offline-gpu','NativeOfflineAccelerator':'native-offline-accelerator','NativeIOGPUProviderProbe':'native-original-provider', 'NativeUfs':'sheng-ufs', 'NativeHidInput':'native-hid-input', 'NativeKeyStoreEvents':'native-keystore-events', 'NativeAdreno':'native-adreno'}[component]
 if args.verified_root:
-    out = ROOT / ('build/virtio-mmio-block-verified-fault' if args.negative_verified_block else 'build/virtio-mmio-block-verified')
+    out = ROOT / ('build/native-virtio-block-verified-fault' if args.negative_verified_block else 'build/native-virtio-block-verified')
     if args.verified_root_bundle:
-        out = ROOT / 'build/virtio-mmio-block-verified-bundle'
+        out = ROOT / 'build/native-virtio-block-verified-bundle'
 out.mkdir(parents=True, exist_ok=True)
 if args.negative_aes_kat:
     if component != 'NativeAES':
         parser.error('The own-source KAT control requires NativeAES')
-    out = ROOT / 'build/software-aes-kat-negative'
+    out = ROOT / 'build/native-aes-kat-negative'
     out.mkdir(parents=True, exist_ok=True)
     text = source.read_text()
     marker = '0x76,0x49,0xab,0xac'
@@ -94,23 +78,41 @@ if component in ('NativeVirtioBlock', 'NativeRamBlock', 'NativeUfs'):
     if args.verified_root_bundle:
         command += ['-DNATIVE_VERIFIED_BLOCK_MULTI_POLICY=1']
 if component == 'NativeUfs':
-    command += ['-I', str(ROOT / 'kits/VerifiedRoot/include'), '-I', str(ROOT / 'drivers/VirtioMmioBlock'),
-                '-DNATIVE_VERIFIED_BLOCK=1', '-DNATIVE_VERIFIED_BLOCK_MULTI_POLICY=1', '-mgeneral-regs-only']
+    # Stage 1: read-only register probe. The root publication path is compiled out, so the
+    # IOStorageFamily link stubs are never executed; they exist only so the archive links.
+    virtio = ROOT / 'drivers/VirtioMmioBlock'
+    if not virtio.is_dir():
+        virtio = ROOT / 'drivers/NativeVirtioBlock'
+    command += ['-I', str(ROOT / 'kits/VerifiedRoot/include'), '-I', str(virtio),
+                '-DNATIVE_UFS_STAGE_READONLY=1', '-mgeneral-regs-only']
 if component=='NativeOfflineGPU':
-    command += ['-I',str(ROOT/'drivers/VirtioMmioConsole')]
+    command += ['-I',str(ROOT/'drivers/NativeVirtioConsole')]
 if component in ('NativeLegacyDisplay','NativeHidInput'):
     command += ['-I', str(out)]
 if component == 'NativeAdreno':
     command += ['-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(ROOT / 'kits/AdrenoPM4'),
-                '-I', str(ROOT / 'kits/sheng'), '-I', str(ROOT / 'kits/Sm8550Platform'), '-I', str(ROOT / 'kits/AdrenoFirmware'),
-                '-I', str(ROOT / 'build/sheng-gmu'), '-I', str(ROOT / 'build/adreno740/include')]
+                '-I', str(ROOT / 'kits/sheng'), '-I', str(ROOT / 'kits/AdrenoFirmware'),
+                '-I', str(ROOT / 'build/sheng-gmu')]
 (out / 'compile-command.json').write_text(json.dumps(command, indent=2) + '\n')
 result = subprocess.run(command, cwd=record['directory'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 (out / 'compile.log').write_text(result.stdout)
 if result.returncode:
     raise SystemExit(result.stdout[-3500:])
-check_object(destination.read_bytes(), component)
-archive = out / ('lib' + identifier + '.a')
+data = destination.read_bytes()
+magic, cpu, subtype, kind, count, size = struct.unpack_from('<6I', data)
+if (magic, cpu, subtype, kind) != (0xfeedfacf, 0x100000c, 0, 1):
+    raise SystemExit('Unexpected platform object architecture')
+offset = 32
+deployment = None
+for _ in range(count):
+    cmd, length = struct.unpack_from('<II', data, offset)
+    if cmd == 0x32:
+        deployment = struct.unpack_from('<II', data, offset + 8)
+    offset += length
+if deployment != (2, 0x110000):
+    raise SystemExit(f'Unexpected platform deployment {deployment}')
+archive = out / ('libSoftwareAES.a' if component == 'NativeAES' else
+                 'libShengUfs.a' if component == 'NativeUfs' else 'lib' + component + '.a')
 archive.unlink(missing_ok=True)
 subprocess.run(['xcrun', 'ar', 'rcs', archive, destination], check=True)
-print(f'{identifier}: -Werror build and {TRIPLE} object audit passed')
+print(f'{component}: -Werror build and actual ARM64/iOS 17 object audit passed')
