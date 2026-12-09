@@ -36,6 +36,7 @@ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
     'allow-rgb9e5-vertex.patch',
     'rotated-color-lanes.patch',
     'word-color-diag.patch',
+    'elish-cb-counters.patch',
 ]]
 
 
