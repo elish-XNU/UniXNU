@@ -88,6 +88,13 @@ def official_alias(ctx, module, spec):
     repository = repository_identity(spec.get('repository', ''))
     if not repository.startswith('github.com/unixnu/'):
         return False
+    # The catalog path is the authoritative identity. A submodule cloned from a
+    # public fork is still the official component when it sits at the path the
+    # catalog names; the URL only decides for modules outside that path.
+    if module.path is not None:
+        canonical = (ctx.root / spec.get('path', f"{spec['kind']}s/{spec['id']}")).resolve()
+        if Path(module.path).resolve() == canonical:
+            return True
     legacy = spec.get('legacy_name')
     allowed = {repository}
     if legacy:
