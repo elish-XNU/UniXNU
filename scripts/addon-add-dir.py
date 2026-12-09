@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Copy a GPU addon (NGPUADD2, see UniXNU scripts/make-gpu-addon.py) and add the files of DIR below PREFIX.
-usage: addon-add-dir.py IN.bin OUT.bin PREFIX DIR [PREFIX DIR ...] [--addon FILE]
+usage: addon-add-dir.py IN.bin OUT.bin [PREFIX DIR ...] [--addon FILE] [--omit PATH ...]
 Executables keep 0755, the rest 0644. --addon merges entries from another addon."""
 import os
 import struct
@@ -42,10 +42,16 @@ def write(path, files):
 
 
 def main():
-    if len(sys.argv) < 5 or len(sys.argv) % 2 == 0:
+    argv = sys.argv[1:]
+    omit = []
+    while '--omit' in argv:
+        at = argv.index('--omit')
+        omit.append(argv[at + 1])
+        del argv[at:at + 2]
+    if len(argv) < 2 or (len(argv) - 2) % 2:
         sys.exit(__doc__)
-    files = read(sys.argv[1])
-    for prefix, directory in zip(sys.argv[3::2], sys.argv[4::2]):
+    files = [f for f in read(argv[0]) if f[0] not in omit]
+    for prefix, directory in zip(argv[2::2], argv[3::2]):
         if prefix == '--addon':
             for entry in read(directory):
                 files = [item for item in files if item[0] != entry[0]] + [entry]
@@ -57,9 +63,9 @@ def main():
             name = prefix.rstrip('/') + '/' + p.relative_to(base).as_posix()
             mode = 0o755 if os.access(p, os.X_OK) else 0o644
             files = [f for f in files if f[0] != name] + [(name, mode, p.read_bytes())]
-    write(sys.argv[2], files)
-    assert [f[0] for f in read(sys.argv[2])] == [f[0] for f in files]
-    print(f'{sys.argv[2]}: {len(files)} files')
+    write(argv[1], files)
+    assert [f[0] for f in read(argv[1])] == [f[0] for f in files]
+    print(f'{argv[1]}: {len(files)} files')
 
 
 if __name__ == '__main__':
