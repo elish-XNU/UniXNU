@@ -45,22 +45,25 @@ if [ ! -x .cache/fakeroot/usr/local/libexec/availability.pl ]; then
 fi
 # Format 2 prepares its ordered patch series through the shared resolver.
 if [ -z "${UNIXNU_PATCH_LIST:-}" ]; then
-# The optional observation hooks overlap existing root/exec patch context.
-# Remove them first so earlier independent patches retain their idempotent checks.
-# The same holds for the boot-time GPU addon mount and the staged system apps copy (zzy), which edit the owner Data mount function
-# inside the systemos patch. Reverse newest first; the loop below re-applies them in name order.
-for LATE_PATCH in "$ROOT/patches/xnu/zzz-boot-progress.patch" "$ROOT/patches/xnu/zzyb-native-cryptex-os-view.patch" \
-    "$ROOT/patches/xnu/zzy-staged-system-apps.patch" "$ROOT/patches/xnu/zzy-native-gpu-addon-mount.patch" \
-    "$ROOT/patches/xnu/zzyc-owner-skip-launch-constraints.patch"; do
-  if git -C .cache/xnu-work apply --reverse --check "$LATE_PATCH" >/dev/null 2>&1; then
-    git -C .cache/xnu-work apply --reverse "$LATE_PATCH"
+# A first build runs this script twice (kernel.py's bootstrap pass, then the real build), so
+# the series must be applied idempotently. Reverse the applied stack newest-first: a fully
+# applied tree returns to the base, a clean tree is unchanged. A partial state from an
+# interrupted build is reset to HEAD. Then apply the whole series once, in name order.
+export LC_ALL=C
+patches=( "$ROOT"/patches/xnu/*.patch "$ROOT"/kits/XnuPrelink/patches/*.patch )
+for ((i=${#patches[@]}-1; i>=0; i--)); do
+  PATCH=${patches[i]}
+  if git -C .cache/xnu-work apply --reverse --check "$PATCH" >/dev/null 2>&1; then
+    git -C .cache/xnu-work apply --reverse "$PATCH"
   fi
 done
-for PATCH in "$ROOT"/patches/xnu/*.patch "$ROOT"/kits/XnuPrelink/patches/*.patch; do
-  if ! git -C .cache/xnu-work apply --reverse --check "$PATCH" >/dev/null 2>&1; then
-    git -C .cache/xnu-work apply --check "$PATCH"
-    git -C .cache/xnu-work apply "$PATCH"
-  fi
+if ! git -C .cache/xnu-work diff --quiet; then
+  git -C .cache/xnu-work checkout -- .
+fi
+find .cache/xnu-work -name '*.orig' -o -name '*.rej' | xargs -r rm -f
+for PATCH in "${patches[@]}"; do
+  git -C .cache/xnu-work apply --check "$PATCH"
+  git -C .cache/xnu-work apply "$PATCH"
 done
 fi
 export XNU_AVAILABILITY_PL=$ROOT/.cache/fakeroot/usr/local/libexec/availability.pl
