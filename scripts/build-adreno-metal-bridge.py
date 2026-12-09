@@ -31,7 +31,19 @@ if args.manifest_only and args.check_only:
 SOURCE = args.source.resolve()
 if subprocess.check_output(['git', '-C', str(SOURCE), 'rev-parse', 'HEAD'], text=True).strip() != PIN:
     raise SystemExit('Translator revision differs from the qualified source pin')
+# The qualified translator source state, applied in this order.  Order is part of
+# the recorded identity (source_tree + runtime id -> shader cache key): do not
+# reorder.  Targets are disjoint except that only format-color0-550 touches
+# crates/metal2vulkan/src/metal/format/mod.rs (removing the ExtendedRange::Planes
+# arms and mapping RGB10A82PXR10/SRGB to B8G8R8A8_UNORM/SRGB); the other four
+# touch vertex.rs, lower/stage_io/plan.rs, lower/fragment/color.rs and
+# floor/tests/README, so it is pinned last by convention, not necessity.
 PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
+    'optional-buffer8-storage.patch',
+    'allow-rgb9e5-vertex.patch',
+    'rotated-color-lanes.patch',
+    'word-color-diag.patch',
+    'format-color0-550.patch',
 ]]
 
 
