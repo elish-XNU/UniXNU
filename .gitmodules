@@ -16,6 +16,9 @@
 [submodule "drivers/Adreno740"]
 	path = drivers/Adreno740
 	url = https://github.com/UniXNU/Adreno740.git
+[submodule "drivers/Adreno650"]
+	path = drivers/Adreno650
+	url = https://github.com/elish-XNU/Adreno650.git
 [submodule "drivers/QcomGeniSpi"]
 	path = drivers/QcomGeniSpi
 	url = https://github.com/UniXNU/QcomGeniSpi.git
